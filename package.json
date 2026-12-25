@@ -1,0 +1,18 @@
+
+{
+  "name": "pingme",
+  "version": "1.0.0",
+  "description": "Private messaging platform",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [],
+  "author": "Harsha",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "express": "^5.3.0"
+  }
+}

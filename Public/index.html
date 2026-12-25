@@ -1,0 +1,76 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PingMe — Private Messaging</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="background-glow"></div>
+
+    <header>
+        <div class="logo">PING<span>ME.</span></div>
+        <div class="status"><span class="dot"></span> PRIVATE SPACE</div>
+    </header>
+
+    <main>
+        <section class="hero">
+            <p class="eyebrow">YOUR PRIVATE MESSAGE SPACE</p>
+            <h1>Say it.<br><span>Send it.</span></h1>
+            <p class="subtitle">A simple, private place to share your thoughts.</p>
+        </section>
+
+        <section class="panel" id="loginPanel">
+            <h2>Welcome to PingMe</h2>
+            <p class="muted">Enter your access code to continue.</p>
+
+            <form id="loginForm">
+                <input id="accessCode" type="password"
+                    placeholder="Enter access code" required>
+                <button type="submit">ENTER SPACE <span>→</span></button>
+            </form>
+            <p id="loginStatus" class="status-message"></p>
+        </section>
+
+        <section class="panel hidden" id="visitorPanel">
+            <div class="panel-top">
+                <div>
+                    <p class="eyebrow">VISITOR SPACE</p>
+                    <h2>Send a message</h2>
+                </div>
+                <button class="small-button" id="logoutButton">LOG OUT</button>
+            </div>
+
+            <form id="messageForm">
+                <label>Your name</label>
+                <input id="senderName" maxlength="40"
+                    placeholder="Enter your name" required>
+
+                <label>Your message</label>
+                <textarea id="messageText" maxlength="1000"
+                    placeholder="Write something..." required></textarea>
+
+                <button type="submit">SEND MESSAGE <span>→</span></button>
+            </form>
+            <p id="messageStatus" class="status-message"></p>
+        </section>
+
+        <section class="panel hidden" id="adminPanel">
+            <div class="panel-top">
+                <div>
+                    <p class="eyebrow">ADMIN CONTROL</p>
+                    <h2>Your inbox</h2>
+                </div>
+                <button class="small-button" id="adminLogout">LOG OUT</button>
+            </div>
+            <div id="inbox"></div>
+        </section>
+    </main>
+
+    <footer>© 2026 PINGME. — YOUR SPACE, YOUR WORDS.</footer>
+
+    <script src="app.js"></script>
+</body>
+</html>
