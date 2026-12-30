@@ -5,6 +5,7 @@ const dotenv = require("dotenv");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const path = require("path");
+const fs = require("fs");
 const crypto = require("crypto");
 const webpush = require("web-push");
 
@@ -23,23 +24,37 @@ if (
   !process.env.VAPID_PUBLIC_KEY ||
   !process.env.VAPID_PRIVATE_KEY
 ) {
-  throw new Error("Missing required environment variables in .env");
+  throw new Error("Missing required environment variables.");
 }
 
+// PUSH NOTIFICATION CONFIGURATION
 webpush.setVapidDetails(
   process.env.VAPID_SUBJECT || "mailto:admin@example.com",
   process.env.VAPID_PUBLIC_KEY,
   process.env.VAPID_PRIVATE_KEY
 );
+
 console.log(
   "VAPID public key loaded:",
-  process.env.VAPID_PUBLIC_KEY?.length
+  process.env.VAPID_PUBLIC_KEY.length
 );
 
+// DATABASE DIRECTORY
+const dataDir = path.join(__dirname, "data");
+
+if (!fs.existsSync(dataDir)) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  console.log("Database directory created.");
+}
+
+// DATABASE CONNECTION
 const db = new Database(
-  path.join(__dirname, "data", "pingme.db")
+  path.join(dataDir, "pingme.db")
 );
 
+db.pragma("journal_mode = WAL");
+
+// MIDDLEWARE
 app.use(helmet());
 app.use(express.json({ limit: "10kb" }));
 app.use(express.urlencoded({ extended: false }));
@@ -49,6 +64,7 @@ app.use(rateLimit({
   limit: 100
 }));
 
+// DATABASE TABLES
 db.exec(`
   CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,6 +80,7 @@ db.exec(`
   );
 `);
 
+// SESSIONS
 const sessions = new Map();
 
 function createSession(role) {
@@ -158,7 +175,7 @@ app.post("/api/push/subscribe", authenticate, (req, res) => {
   res.json({ success: true });
 });
 
-// SEND PUSH ALERTS TO ADMIN DEVICES
+// SEND PUSH NOTIFICATIONS
 async function sendPushNotification(message) {
   const subscriptions = db.prepare(
     "SELECT id, subscription FROM push_subscriptions"
@@ -177,14 +194,16 @@ async function sendPushNotification(message) {
         payload
       );
     } catch (error) {
-      console.error("PUSH ERROR DETAILS:", {
-  statusCode: error.statusCode,
-  message: error.message,
-  body: error.body,
-  headers: error.headers
-});
+      console.error("PUSH ERROR:", {
+        statusCode: error.statusCode,
+        message: error.message,
+        body: error.body
+      });
 
-      if (error.statusCode === 404 || error.statusCode === 410) {
+      if (
+        error.statusCode === 404 ||
+        error.statusCode === 410
+      ) {
         db.prepare(
           "DELETE FROM push_subscriptions WHERE id = ?"
         ).run(item.id);
@@ -224,18 +243,20 @@ app.post("/api/messages", authenticate, async (req, res) => {
   const result = db.prepare(`
     INSERT INTO messages (name, message)
     VALUES (?, ?)
-  `).run(cleanMessage.name, cleanMessage.message);
+  `).run(
+    cleanMessage.name,
+    cleanMessage.message
+  );
 
   res.json({
     success: true,
     id: result.lastInsertRowid
   });
 
-  // Send notification after saving the message.
   sendPushNotification(cleanMessage).catch(console.error);
 });
 
-// GET INBOX
+// ADMIN INBOX
 app.get("/api/messages", authenticate, (req, res) => {
   if (req.role !== "admin") {
     return res.status(403).json({
@@ -280,6 +301,7 @@ app.delete("/api/messages/:id", authenticate, (req, res) => {
 // LOGOUT
 app.post("/api/logout", authenticate, (req, res) => {
   const token = req.headers.authorization.replace("Bearer ", "");
+
   sessions.delete(token);
 
   res.json({ success: true });
@@ -294,12 +316,14 @@ app.get("/", (req, res) => {
   );
 });
 
+// NOT FOUND
 app.use((req, res) => {
   res.status(404).json({
     error: "Not found."
   });
 });
 
+// START SERVER
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`PINGME running at http://localhost:${PORT}`);
+  console.log(`PINGME running on port ${PORT}`);
 });
