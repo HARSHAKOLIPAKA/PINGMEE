@@ -1,141 +1,305 @@
 
 const express = require("express");
 const Database = require("better-sqlite3");
+const dotenv = require("dotenv");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
 const path = require("path");
 const crypto = require("crypto");
-const fs = require("fs");
+const webpush = require("web-push");
+
+dotenv.config();
 
 const app = express();
-
-// Render port
 const PORT = process.env.PORT || 3000;
 
-// Access codes (configure these in Render)
-const VISITOR_CODE = process.env.VISITOR_CODE || "VISITOR123";
-const ADMIN_CODE = process.env.ADMIN_CODE || "ADMIN123";
+const ADMIN_CODE = process.env.ADMIN_CODE;
+const VISITOR_CODE = process.env.VISITOR_CODE;
 
-// Database location
-const DB_PATH = process.env.DB_PATH ||
-    path.join(__dirname, "data", "pingme.db");
+if (
+  !ADMIN_CODE ||
+  !VISITOR_CODE ||
+  !process.env.SESSION_SECRET ||
+  !process.env.VAPID_PUBLIC_KEY ||
+  !process.env.VAPID_PRIVATE_KEY
+) {
+  throw new Error("Missing required environment variables in .env");
+}
 
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+webpush.setVapidDetails(
+  process.env.VAPID_SUBJECT || "mailto:admin@example.com",
+  process.env.VAPID_PUBLIC_KEY,
+  process.env.VAPID_PRIVATE_KEY
+);
+console.log(
+  "VAPID public key loaded:",
+  process.env.VAPID_PUBLIC_KEY?.length
+);
 
-const db = new Database(DB_PATH);
+const db = new Database(
+  path.join(__dirname, "data", "pingme.db")
+);
+
+app.use(helmet());
+app.use(express.json({ limit: "10kb" }));
+app.use(express.urlencoded({ extended: false }));
+
+app.use(rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 100
+}));
 
 db.exec(`
-    CREATE TABLE IF NOT EXISTS messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        message TEXT NOT NULL,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )
-`);
+  CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
 
-app.use(express.json({ limit: "10kb" }));
-app.get("/", (req, res) => {
-    res.sendFile(path.join(__dirname, "public", "index.html"));
-});
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    endpoint TEXT NOT NULL UNIQUE,
+    subscription TEXT NOT NULL
+  );
+`);
 
 const sessions = new Map();
 
-function authenticate(req, res, next) {
-    const token = req.headers.authorization;
+function createSession(role) {
+  const token = crypto.randomBytes(32).toString("hex");
 
-    if (!token || !sessions.has(token)) {
-        return res.status(401).json({ error: "Please log in." });
-    }
+  sessions.set(token, {
+    role,
+    expires: Date.now() + 24 * 60 * 60 * 1000
+  });
 
-    req.role = sessions.get(token);
-    next();
+  return token;
 }
 
-// Login
+function authenticate(req, res, next) {
+  const token = req.headers.authorization?.replace("Bearer ", "");
+  const session = sessions.get(token);
+
+  if (!session || session.expires < Date.now()) {
+    if (token) sessions.delete(token);
+
+    return res.status(401).json({
+      error: "Please log in again."
+    });
+  }
+
+  req.role = session.role;
+  next();
+}
+
+// LOGIN
 app.post("/api/login", (req, res) => {
-    const { code } = req.body;
+  const { code } = req.body;
 
-    if (typeof code !== "string") {
-        return res.status(400).json({ error: "Enter an access code." });
-    }
+  if (typeof code !== "string") {
+    return res.status(400).json({
+      error: "Enter an access code."
+    });
+  }
 
-    let role;
+  const role =
+    code === ADMIN_CODE ? "admin" :
+    code === VISITOR_CODE ? "visitor" :
+    null;
 
-    if (code === VISITOR_CODE) role = "visitor";
-    else if (code === ADMIN_CODE) role = "admin";
-    else return res.status(401).json({ error: "Incorrect access code." });
+  if (!role) {
+    return res.status(401).json({
+      error: "Incorrect access code."
+    });
+  }
 
-    const token = crypto.randomBytes(32).toString("hex");
-    sessions.set(token, role);
+  const token = createSession(role);
 
-    res.json({ token, role });
+  res.json({
+    success: true,
+    role,
+    token
+  });
 });
 
-// Send message
-app.post("/api/messages", authenticate, (req, res) => {
-    const { name, message } = req.body;
+// SAVE ADMIN PUSH SUBSCRIPTION
+app.post("/api/push/subscribe", authenticate, (req, res) => {
+  if (req.role !== "admin") {
+    return res.status(403).json({
+      error: "Admin only."
+    });
+  }
 
-    if (req.role !== "visitor") {
-        return res.status(403).json({ error: "Visitors only." });
-    }
+  const subscription = req.body.subscription;
 
-    if (
-        typeof name !== "string" ||
-        typeof message !== "string" ||
-        !name.trim() ||
-        !message.trim() ||
-        name.length > 40 ||
-        message.length > 1000
-    ) {
-        return res.status(400).json({
-            error: "Check your message details."
-        });
-    }
+  if (
+    !subscription ||
+    typeof subscription.endpoint !== "string" ||
+    !subscription.keys ||
+    typeof subscription.keys.p256dh !== "string" ||
+    typeof subscription.keys.auth !== "string"
+  ) {
+    return res.status(400).json({
+      error: "Invalid push subscription."
+    });
+  }
 
-    const result = db.prepare(
-        "INSERT INTO messages (name, message) VALUES (?, ?)"
-    ).run(name.trim(), message.trim());
+  db.prepare(`
+    INSERT INTO push_subscriptions (endpoint, subscription)
+    VALUES (?, ?)
+    ON CONFLICT(endpoint)
+    DO UPDATE SET subscription = excluded.subscription
+  `).run(
+    subscription.endpoint,
+    JSON.stringify(subscription)
+  );
 
-    res.json({ success: true, id: result.lastInsertRowid });
+  res.json({ success: true });
 });
 
-// Admin message list
+// SEND PUSH ALERTS TO ADMIN DEVICES
+async function sendPushNotification(message) {
+  const subscriptions = db.prepare(
+    "SELECT id, subscription FROM push_subscriptions"
+  ).all();
+
+  const payload = JSON.stringify({
+    title: "New PingMe message",
+    body: `${message.name}: ${message.message.slice(0, 120)}`,
+    url: "/"
+  });
+
+  for (const item of subscriptions) {
+    try {
+      await webpush.sendNotification(
+        JSON.parse(item.subscription),
+        payload
+      );
+    } catch (error) {
+      console.error("PUSH ERROR DETAILS:", {
+  statusCode: error.statusCode,
+  message: error.message,
+  body: error.body,
+  headers: error.headers
+});
+
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        db.prepare(
+          "DELETE FROM push_subscriptions WHERE id = ?"
+        ).run(item.id);
+      }
+    }
+  }
+}
+
+// SEND MESSAGE
+app.post("/api/messages", authenticate, async (req, res) => {
+  const { name, message } = req.body;
+
+  if (req.role !== "visitor") {
+    return res.status(403).json({
+      error: "Visitors only."
+    });
+  }
+
+  if (
+    typeof name !== "string" ||
+    typeof message !== "string" ||
+    !name.trim() ||
+    !message.trim() ||
+    name.length > 60 ||
+    message.length > 2000
+  ) {
+    return res.status(400).json({
+      error: "Check your name and message."
+    });
+  }
+
+  const cleanMessage = {
+    name: name.trim(),
+    message: message.trim()
+  };
+
+  const result = db.prepare(`
+    INSERT INTO messages (name, message)
+    VALUES (?, ?)
+  `).run(cleanMessage.name, cleanMessage.message);
+
+  res.json({
+    success: true,
+    id: result.lastInsertRowid
+  });
+
+  // Send notification after saving the message.
+  sendPushNotification(cleanMessage).catch(console.error);
+});
+
+// GET INBOX
 app.get("/api/messages", authenticate, (req, res) => {
-    if (req.role !== "admin") {
-        return res.status(403).json({ error: "Admin access required." });
-    }
+  if (req.role !== "admin") {
+    return res.status(403).json({
+      error: "Admin only."
+    });
+  }
 
-    const messages = db.prepare(
-        "SELECT * FROM messages ORDER BY id DESC"
-    ).all();
+  const messages = db.prepare(`
+    SELECT id, name, message, created_at
+    FROM messages
+    ORDER BY id DESC
+  `).all();
 
-    res.json(messages);
+  res.json(messages);
 });
 
-// Delete message
+// DELETE MESSAGE
 app.delete("/api/messages/:id", authenticate, (req, res) => {
-    if (req.role !== "admin") {
-        return res.status(403).json({ error: "Admin access required." });
-    }
+  if (req.role !== "admin") {
+    return res.status(403).json({
+      error: "Admin only."
+    });
+  }
 
-    const id = Number(req.params.id);
+  const id = Number(req.params.id);
 
-    if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({ error: "Invalid message ID." });
-    }
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return res.status(400).json({
+      error: "Invalid message ID."
+    });
+  }
 
-    const result = db.prepare(
-        "DELETE FROM messages WHERE id = ?"
-    ).run(id);
+  const result = db.prepare(
+    "DELETE FROM messages WHERE id = ?"
+  ).run(id);
 
-    res.json({ success: result.changes > 0 });
+  res.json({
+    success: result.changes > 0
+  });
 });
 
-// Logout
+// LOGOUT
 app.post("/api/logout", authenticate, (req, res) => {
-    sessions.delete(req.headers.authorization);
-    res.json({ success: true });
+  const token = req.headers.authorization.replace("Bearer ", "");
+  sessions.delete(token);
+
+  res.json({ success: true });
 });
 
-// Start server
+// STATIC WEBSITE
+app.use(express.static(path.join(__dirname, "public")));
+
+app.get("/", (req, res) => {
+  res.sendFile(
+    path.join(__dirname, "public", "index.html")
+  );
+});
+
+app.use((req, res) => {
+  res.status(404).json({
+    error: "Not found."
+  });
+});
+
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`PingMe running on port ${PORT}`);
+  console.log(`PINGME running at http://localhost:${PORT}`);
 });
